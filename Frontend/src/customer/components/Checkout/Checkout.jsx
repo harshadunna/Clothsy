@@ -23,8 +23,9 @@ export default function Checkout() {
 
   // Delivery Fee Logic for Step 2 (Based on Cart)
   const cartData = cart.cart;
-  const deliveryFee = cartData?.totalDiscountedPrice >= 2999 ? 0 : 100;
-  const finalTotal = (cartData?.totalDiscountedPrice || 0) + deliveryFee;
+  const subtotal = cartData?.totalDiscountedPrice ?? 0;
+  const deliveryFee = subtotal > 0 && subtotal < 2999 ? 100 : 0;
+  const finalTotal = subtotal + deliveryFee;
 
   return (
     <div className="bg-[#FFF8F5] text-[#1A1109] font-body min-h-screen pt-32 pb-24 px-6 md:px-12 lg:px-24">

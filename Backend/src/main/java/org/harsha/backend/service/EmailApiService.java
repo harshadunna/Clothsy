@@ -63,7 +63,6 @@ public class EmailApiService {
 
         switch (updateType) {
             case "PLACED":
-            case "CONFIRMED":
                 subject = "Order Confirmed - #" + order.getId();
                 htmlContent = buildProcessingHtml(order);
                 // Attach the PDF invoice to the confirmation email
@@ -267,8 +266,8 @@ public class EmailApiService {
         int itemTotal = order.getTotalDiscountedPrice() != null ? order.getTotalDiscountedPrice() : 0;
         int originalTotal = (int) order.getTotalPrice();
         int discountAmt = originalTotal - itemTotal;
-        int shipping = (itemTotal > 0 && itemTotal < 2999) ? 100 : 0;
-        int finalTotal = itemTotal + shipping;
+        int shipping = order.getShippingFee();
+        int finalTotal = order.getPayableTotal();
         double gst = finalTotal * 0.18;
 
         PdfPTable totals = new PdfPTable(2);
@@ -485,7 +484,10 @@ public class EmailApiService {
                         %s
                         <div style="margin-top: 48px; padding-top: 32px; border-top: 1px solid rgba(200,116,42,0.2);">
                             <div style="display: flex; justify-content: space-between; margin-bottom: 12px; font-size: 14px; color: #7A7570; text-transform: uppercase;">
-                                <span>Subtotal</span><span>₹ %s</span>
+                                <span>Discounted subtotal</span><span>₹ %s</span>
+                            </div>
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 12px; font-size: 14px; color: #7A7570; text-transform: uppercase;">
+                                <span>Shipping</span><span>₹ %s</span>
                             </div>
                             <div style="display: flex; justify-content: space-between; margin-bottom: 12px; font-size: 14px; color: #7A7570; text-transform: uppercase;">
                                 <span>Total</span><span style="color: #1C1C1A; font-weight: bold;">₹ %s</span>
@@ -505,8 +507,9 @@ public class EmailApiService {
             """.formatted(
                 order.getId(), dateStr,
                 itemsHtml.toString(),
-                String.format("%,d", (int) order.getTotalPrice()),
-                String.format("%,d", order.getTotalDiscountedPrice() != null ? order.getTotalDiscountedPrice() : 0),
+                String.format("%,d", order.getTotalDiscountedPrice()),
+                order.getShippingFee(),
+                String.format("%,d", order.getPayableTotal()),
                 order.getShippingAddress() != null ? order.getShippingAddress().getFirstName() : "",
                 order.getShippingAddress() != null ? order.getShippingAddress().getLastName() : "",
                 order.getShippingAddress() != null ? order.getShippingAddress().getStreetAddress() : "",

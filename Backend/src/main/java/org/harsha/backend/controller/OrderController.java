@@ -57,7 +57,7 @@ public class OrderController {
     @PostMapping({"", "/"})
     public ResponseEntity<Order> createOrder(
             @RequestBody Map<String, Long> body,
-            @RequestHeader("Authorization") String jwt) throws UserException {
+            @RequestHeader("Authorization") String jwt) throws UserException, OrderException {
 
         User user = userService.findUserProfileByJwt(jwt);
         Long addressId = body.get("addressId");
@@ -93,8 +93,7 @@ public class OrderController {
      * GET /api/orders/{orderId}
      *
      * Retrieves a single order by its database ID.
-     * Uses findByIdWithItems() under the hood so orderItems
-     * are always populated in the response.
+     * Only the owner or an administrator may access it.
      *
      * @param orderId the primary key of the order
      * @param jwt     Bearer token from Authorization header
@@ -105,8 +104,8 @@ public class OrderController {
             @PathVariable Long orderId,
             @RequestHeader("Authorization") String jwt) throws OrderException, UserException {
 
-        userService.findUserProfileByJwt(jwt);
-        Order order = orderService.findOrderById(orderId);
+        User caller = userService.findUserProfileByJwt(jwt);
+        Order order = orderService.findOrderById(orderId, caller);
 
         return new ResponseEntity<>(order, HttpStatus.OK);
     }
@@ -132,8 +131,8 @@ public class OrderController {
             @RequestBody List<Long> itemIdsToCancel,
             @RequestHeader("Authorization") String jwt) throws OrderException, UserException {
 
-        userService.findUserProfileByJwt(jwt);
-        Order updatedOrder = orderService.cancelOrderItems(orderId, itemIdsToCancel);
+        User caller = userService.findUserProfileByJwt(jwt);
+        Order updatedOrder = orderService.cancelOrderItems(orderId, itemIdsToCancel, caller);
 
         return new ResponseEntity<>(updatedOrder, HttpStatus.OK);
     }
@@ -159,8 +158,8 @@ public class OrderController {
             @RequestBody List<Long> itemIdsToReturn,
             @RequestHeader("Authorization") String jwt) throws OrderException, UserException {
 
-        userService.findUserProfileByJwt(jwt);
-        Order updatedOrder = orderService.returnOrderItems(orderId, itemIdsToReturn);
+        User caller = userService.findUserProfileByJwt(jwt);
+        Order updatedOrder = orderService.returnOrderItems(orderId, itemIdsToReturn, caller);
 
         return new ResponseEntity<>(updatedOrder, HttpStatus.OK);
     }

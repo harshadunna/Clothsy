@@ -5,16 +5,17 @@ import org.harsha.backend.model.Order;
 import org.harsha.backend.model.User;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface OrderService {
 
-    Order createOrder(User user, Long addressId);
+    Order createOrder(User user, Long addressId) throws OrderException;
 
-    Order findOrderById(Long orderId) throws OrderException;
+    Order findOrderById(Long orderId, User caller) throws OrderException;
 
     List<Order> usersOrderHistory(Long userId);
 
-    Order placedOrder(Long orderId) throws OrderException;
+    Optional<Order> completePayment(Long orderId, long amountInPaise) throws OrderException;
 
     Order confirmedOrder(Long orderId) throws OrderException;
 
@@ -28,9 +29,9 @@ public interface OrderService {
 
     void deleteOrder(Long orderId) throws OrderException;
 
-    Order cancelOrderItems(Long orderId, List<Long> itemIdsToCancel) throws OrderException;
+    Order cancelOrderItems(Long orderId, List<Long> itemIdsToCancel, User caller) throws OrderException;
 
-    Order returnOrderItems(Long orderId, List<Long> itemIdsToReturn) throws OrderException;
+    Order returnOrderItems(Long orderId, List<Long> itemIdsToReturn, User caller) throws OrderException;
 
     Order returnPickedOrder(Long orderId) throws OrderException;
 

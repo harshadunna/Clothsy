@@ -63,6 +63,27 @@ public class Order {
     @Column(name = "tracking_event")
     private List<String> trackingHistory = new ArrayList<>();
 
+    // Keep the persisted discounted subtotal separate from the charge, including shipping.
+    public int getShippingFee() {
+        return totalDiscountedPrice != null && totalDiscountedPrice > 0 && totalDiscountedPrice < 2999 ? 100 : 0;
+    }
+
+    public int getPayableTotal() {
+        return totalDiscountedPrice == null ? 0 : Math.max(0, totalDiscountedPrice) + getShippingFee();
+    }
+
+    public long payableInPaise() {
+        return getPayableTotal() * 100L;
+    }
+
+    public boolean awaitingPayment() {
+        return "PENDING".equals(orderStatus) && paymentDetails != null && "PENDING".equals(paymentDetails.getStatus());
+    }
+
+    public boolean paymentCompleted() {
+        return paymentDetails != null && "COMPLETED".equals(paymentDetails.getStatus());
+    }
+
     @PrePersist
     protected void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();

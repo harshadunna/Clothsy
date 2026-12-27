@@ -1,18 +1,27 @@
 package org.harsha.backend.service;
 
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityNotFoundException;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import org.harsha.backend.exception.OrderException;
 import org.harsha.backend.model.*;
 import org.harsha.backend.repository.*;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -23,15 +32,16 @@ public class OrderServiceImplementation implements OrderService {
     private final OrderRepository orderRepository;
     private final CartService cartService;
     private final AddressRepository addressRepository;
-    private final OrderItemRepository orderItemRepository;
+    private final EntityManager entityManager;
     private final ProductRepository productRepository;
     private final EmailApiService emailApiService;
 
     @Override
-    @Transactional
-    public Order createOrder(User user, Long addressId) {
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = OrderException.class)
+    public Order createOrder(User user, Long addressId) throws OrderException {
         Address shippingAddress = addressRepository.findById(addressId)
-                .orElseThrow(() -> new RuntimeException("Address not found"));
+                .filter(address -> address.getUser() != null && user.getId().equals(address.getUser().getId()))
+                .orElseThrow(() -> new OrderException("Address not found"));
         Cart cart = cartService.findUserCart(user.getId());
 
         Order order = new Order();
@@ -47,9 +57,6 @@ public class OrderServiceImplementation implements OrderService {
         order.setCreatedAt(LocalDateTime.now());
         order.setOrderId(UUID.randomUUID().toString());
 
-        Order savedOrder = orderRepository.save(order);
-
-        List<OrderItem> orderItems = new ArrayList<>();
         for (CartItem item : cart.getCartItems()) {
             OrderItem orderItem = new OrderItem();
             orderItem.setPrice(item.getPrice());
@@ -59,53 +66,108 @@ public class OrderServiceImplementation implements OrderService {
             orderItem.setUserId(item.getUserId());
             orderItem.setDiscountedPrice(item.getDiscountedPrice());
             orderItem.setItemStatus("PENDING");
-            orderItem.setOrder(savedOrder);
-            orderItems.add(orderItem);
+            orderItem.setOrder(order);
+            order.getOrderItems().add(orderItem);
         }
 
-        orderItemRepository.saveAll(orderItems);
+        checkStock(order);
+        if (order.getPayableTotal() <= 0) {
+            throw new OrderException("Order subtotal must be positive");
+        }
+        return orderRepository.save(order);
+    }
 
-        Order fullyLoaded = orderRepository.findOrderById(savedOrder.getId())
-                .orElseThrow(() -> new RuntimeException("Order not found after save"));
+    private void checkStock(Order order) throws OrderException {
+        // Different sizes share the same stock pool. Lock products in ID order across checkouts.
+        Map<Long, List<OrderItem>> byProduct = new TreeMap<>();
+        for (OrderItem item : order.getOrderItems()) {
+            if ("CANCELLED".equals(item.getItemStatus())) continue;
+            if (item.getProduct() == null || item.getProduct().getId() == null) {
+                throw new OrderException("Product unavailable for size " + item.getSize());
+            }
+            byProduct.computeIfAbsent(item.getProduct().getId(), id -> new ArrayList<>()).add(item);
+        }
+        if (byProduct.isEmpty()) {
+            throw new OrderException("Cannot check out an empty cart");
+        }
 
-        emailApiService.sendOrderUpdateEmail(fullyLoaded, "PLACED");
-        return fullyLoaded;
+        for (List<OrderItem> items : byProduct.values()) {
+            Product product = items.get(0).getProduct();
+            try {
+                // A repository lookup alone could reuse the cart's cached stock.
+                entityManager.refresh(product, LockModeType.PESSIMISTIC_WRITE);
+            } catch (EntityNotFoundException e) {
+                throw new OrderException("Product no longer available: " + product.getTitle());
+            }
+            checkProductStock(product, items);
+        }
+    }
+
+    private void checkProductStock(Product product, List<OrderItem> items) throws OrderException {
+        int remaining = product.getQuantity() == null ? 0 : product.getQuantity();
+        Map<String, Integer> bySize = new HashMap<>();
+        for (OrderItem item : items) {
+            int quantity = item.getQuantity();
+            String label = product.getTitle() + " (size " + item.getSize() + ")";
+            if (quantity <= 0) {
+                throw new OrderException("Invalid quantity for " + label);
+            }
+            if (quantity > remaining) {
+                throw new OrderException("Insufficient stock for " + label);
+            }
+            remaining -= quantity;
+            if (!product.getSizes().isEmpty()) {
+                Size size = matchingSize(item)
+                        .orElseThrow(() -> new OrderException("Unavailable size for " + label));
+                int available = bySize.getOrDefault(size.getName(), size.getQuantity());
+                if (quantity > available) {
+                    throw new OrderException("Insufficient stock for " + label);
+                }
+                bySize.put(size.getName(), available - quantity);
+            }
+        }
+    }
+
+    private Optional<Size> matchingSize(OrderItem item) {
+        return item.getProduct().getSizes().stream()
+                .filter(size -> size.getName() != null && size.getName().equalsIgnoreCase(item.getSize()))
+                .findFirst();
     }
 
     @Override
-    @Transactional
-    public Order placedOrder(Long orderId) throws OrderException {
-        Order order = findOrderById(orderId);
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = OrderException.class)
+    public Optional<Order> completePayment(Long orderId, long amountInPaise) throws OrderException {
+        Order order = findForUpdate(orderId);
+        if (order.paymentCompleted()) {
+            return Optional.empty();
+        }
+        if (!order.awaitingPayment()) {
+            throw new OrderException("Order is not awaiting payment");
+        }
+        if (amountInPaise <= 0 || amountInPaise != order.payableInPaise()) {
+            throw new OrderException("Payment amount does not match order");
+        }
+        checkStock(order);
+        for (OrderItem item : order.getOrderItems()) {
+            if ("CANCELLED".equals(item.getItemStatus())) continue;
+            Product product = item.getProduct();
+            product.setQuantity(product.getQuantity() - item.getQuantity());
+            matchingSize(item).ifPresent(size -> size.setQuantity(size.getQuantity() - item.getQuantity()));
+        }
         order.setOrderStatus("PLACED");
         order.getPaymentDetails().setStatus("COMPLETED");
-
-        for (OrderItem item : order.getOrderItems()) {
-            Product product = item.getProduct();
-            if (product != null) {
-                product.setQuantity(Math.max(0, product.getQuantity() - item.getQuantity()));
-                for (Size s : product.getSizes()) {
-                    if (s.getName().equalsIgnoreCase(item.getSize())) {
-                        s.setQuantity(Math.max(0, s.getQuantity() - item.getQuantity()));
-                        break;
-                    }
-                }
-                productRepository.save(product);
-            }
-        }
-
-        Order saved = orderRepository.save(order);
-        emailApiService.sendOrderUpdateEmail(saved, "PLACED");
-        return saved;
+        return Optional.of(orderRepository.save(order));
     }
 
     @Override
     @Transactional
     public Order confirmedOrder(Long orderId) throws OrderException {
-        Order order = findOrderById(orderId);
+        Order order = findForUpdate(orderId);
+        if (!order.paymentCompleted()) {
+            throw new OrderException("Cannot confirm an unpaid order");
+        }
         order.setOrderStatus("CONFIRMED");
-        Order saved = orderRepository.save(order);
-        emailApiService.sendOrderUpdateEmail(saved, "CONFIRMED");
-        return saved;
+        return orderRepository.save(order);
     }
 
     @Override
@@ -144,22 +206,11 @@ public class OrderServiceImplementation implements OrderService {
     @Override
     @Transactional
     public Order cancelOrder(Long orderId) throws OrderException {
-        Order order = findOrderById(orderId);
+        Order order = findForUpdate(orderId);
         order.setOrderStatus("CANCELLED");
         for (OrderItem item : order.getOrderItems()) {
             if (!"CANCELLED".equals(item.getItemStatus())) {
-                item.setItemStatus("CANCELLED");
-                Product product = item.getProduct();
-                if (product != null) {
-                    product.setQuantity(product.getQuantity() + item.getQuantity());
-                    for (Size s : product.getSizes()) {
-                        if (s.getName().equalsIgnoreCase(item.getSize())) {
-                            s.setQuantity(s.getQuantity() + item.getQuantity());
-                            break;
-                        }
-                    }
-                    productRepository.save(product);
-                }
+                cancelItem(order, item);
             }
         }
         Order saved = orderRepository.save(order);
@@ -167,11 +218,38 @@ public class OrderServiceImplementation implements OrderService {
         return saved;
     }
 
-    @Override
-    public Order findOrderById(Long orderId) throws OrderException {
-        // FIX: Changed from findByIdWithItems to findOrderById
+    private void cancelItem(Order order, OrderItem item) {
+        item.setItemStatus("CANCELLED");
+        Product product = item.getProduct();
+        if (product != null && order.paymentCompleted()) {
+            product.setQuantity(product.getQuantity() + item.getQuantity());
+            matchingSize(item).ifPresent(size -> size.setQuantity(size.getQuantity() + item.getQuantity()));
+        }
+    }
+
+    private Order findOrderById(Long orderId) throws OrderException {
         return orderRepository.findOrderById(orderId)
                 .orElseThrow(() -> new OrderException("Order not found with id: " + orderId));
+    }
+
+    private Order findForUpdate(Long orderId) throws OrderException {
+        return orderRepository.findForUpdate(orderId)
+                .orElseThrow(() -> new OrderException("Order not found with id: " + orderId));
+    }
+
+    private Order requireAccess(Order order, User caller) {
+        boolean owner = order.getUser() != null && caller.getId() != null
+                && caller.getId().equals(order.getUser().getId());
+        if (!owner && !"ROLE_ADMIN".equals(caller.getRole()) && !"ADMIN".equals(caller.getRole())) {
+            throw new AccessDeniedException("Access to this order is forbidden");
+        }
+        return order;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Order findOrderById(Long orderId, User caller) throws OrderException {
+        return requireAccess(findOrderById(orderId), caller);
     }
 
     @Override
@@ -191,26 +269,16 @@ public class OrderServiceImplementation implements OrderService {
 
     @Override
     @Transactional
-    public Order cancelOrderItems(Long orderId, List<Long> itemIdsToCancel) throws OrderException {
-        Order order = findOrderById(orderId);
+    public Order cancelOrderItems(Long orderId, List<Long> itemIdsToCancel, User caller) throws OrderException {
+        Order order = requireAccess(findForUpdate(orderId), caller);
         boolean allItemsCancelled = true;
 
         for (OrderItem item : order.getOrderItems()) {
             if (itemIdsToCancel.contains(item.getId()) && !"CANCELLED".equals(item.getItemStatus())) {
-                item.setItemStatus("CANCELLED");
-                Product product = item.getProduct();
-                if (product != null) {
-                    product.setQuantity(product.getQuantity() + item.getQuantity());
-                    for (Size s : product.getSizes()) {
-                        if (s.getName().equalsIgnoreCase(item.getSize())) {
-                            s.setQuantity(s.getQuantity() + item.getQuantity());
-                            break;
-                        }
-                    }
-                    productRepository.save(product);
-                }
-                order.setTotalPrice(order.getTotalPrice() - (item.getPrice() * item.getQuantity()));
-                order.setTotalDiscountedPrice(order.getTotalDiscountedPrice() - (item.getDiscountedPrice() * item.getQuantity()));
+                cancelItem(order, item);
+                // Cart and order prices already include the quantity.
+                order.setTotalPrice(order.getTotalPrice() - item.getPrice());
+                order.setTotalDiscountedPrice(order.getTotalDiscountedPrice() - item.getDiscountedPrice());
                 order.setTotalItem(order.getTotalItem() - item.getQuantity());
             }
             if (!"CANCELLED".equals(item.getItemStatus())) {
@@ -227,8 +295,8 @@ public class OrderServiceImplementation implements OrderService {
 
     @Override
     @Transactional
-    public Order returnOrderItems(Long orderId, List<Long> itemIdsToReturn) throws OrderException {
-        Order order = findOrderById(orderId);
+    public Order returnOrderItems(Long orderId, List<Long> itemIdsToReturn, User caller) throws OrderException {
+        Order order = requireAccess(findForUpdate(orderId), caller);
         boolean hasReturnRequest = false;
 
         for (OrderItem item : order.getOrderItems()) {

@@ -3,14 +3,16 @@ package org.harsha.backend.controller;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stripe.Stripe;
-import com.stripe.exception.SignatureVerificationException;
 import com.stripe.model.Event;
 import com.stripe.model.checkout.Session;
 import com.stripe.net.Webhook;
 import com.stripe.param.checkout.SessionCreateParams;
+import lombok.RequiredArgsConstructor;
+import org.harsha.backend.exception.OrderException;
 import org.harsha.backend.model.Order;
 import org.harsha.backend.service.EmailApiService;
 import org.harsha.backend.service.OrderService;
+import org.harsha.backend.service.UserService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -21,10 +23,13 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/payments")
+@RequiredArgsConstructor
 public class PaymentController {
 
     private final OrderService orderService;
-    private final EmailApiService emailApiService; 
+    private final EmailApiService emailApiService;
+    private final UserService userService;
+    private final ObjectMapper mapper;
 
     @Value("${stripe.api.key}")
     private String stripeSecretKey;
@@ -35,16 +40,13 @@ public class PaymentController {
     @Value("${app.frontend.url}")
     private String frontendUrl;
 
-    // UPDATE CONSTRUCTOR 
-    public PaymentController(OrderService orderService, EmailApiService emailApiService) {
-        this.orderService = orderService;
-        this.emailApiService = emailApiService;
-    }
-
     @PostMapping("/{orderId}")
     public ResponseEntity<Map<String, String>> createPaymentLink(@PathVariable Long orderId,
                                                                  @RequestHeader("Authorization") String jwt) throws Exception {
-        Order order = orderService.findOrderById(orderId);
+        Order order = orderService.findOrderById(orderId, userService.findUserProfileByJwt(jwt));
+        if (!order.awaitingPayment() || order.getPayableTotal() <= 0) {
+            throw new OrderException("Order is not awaiting payment");
+        }
         Stripe.apiKey = stripeSecretKey;
 
         SessionCreateParams params = SessionCreateParams.builder()
@@ -57,7 +59,7 @@ public class PaymentController {
                         .setQuantity(1L)
                         .setPriceData(SessionCreateParams.LineItem.PriceData.builder()
                                 .setCurrency("inr")
-                                .setUnitAmount((long) order.getTotalDiscountedPrice() * 100)
+                                .setUnitAmount(order.payableInPaise())
                                 .setProductData(SessionCreateParams.LineItem.PriceData.ProductData.builder()
                                         .setName("Order #" + orderId)
                                         .build())
@@ -74,56 +76,34 @@ public class PaymentController {
     @PostMapping("/webhook")
     public ResponseEntity<String> handleStripeWebhook(@RequestBody String payload,
                                                       @RequestHeader("Stripe-Signature") String sigHeader) {
-        Event event;
+        long orderId;
+        long amount;
         try {
-            event = Webhook.constructEvent(payload, sigHeader, endpointSecret);
-        } catch (SignatureVerificationException e) {
-            System.err.println("Webhook signature verification failed.");
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Invalid Signature");
+            Event event = Webhook.constructEvent(payload, sigHeader, endpointSecret);
+            if (!"checkout.session.completed".equals(event.getType())) {
+                return ResponseEntity.ok("Ignored");
+            }
+            // Read the signed session even when Stripe's event API version differs from the SDK.
+            JsonNode session = mapper.readTree(event.getDataObjectDeserializer().getRawJson());
+            if (!"paid".equals(session.path("payment_status").asText())) {
+                return ResponseEntity.ok("Unpaid");
+            }
+            JsonNode total = session.path("amount_total");
+            if (!"inr".equals(session.path("currency").asText()) || !total.isIntegralNumber() || !total.canConvertToLong()) {
+                return ResponseEntity.badRequest().body("Invalid payment");
+            }
+            orderId = Long.parseLong(session.path("metadata").path("order_id").asText());
+            amount = total.longValue();
         } catch (Exception e) {
-            System.err.println("Webhook payload parsing failed.");
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Webhook Error");
+            return ResponseEntity.badRequest().body("Invalid webhook");
         }
 
-        if ("checkout.session.completed".equals(event.getType())) {
-            try {
-                String orderIdStr = null;
-
-                // Try standard Stripe Deserialization
-                if (event.getDataObjectDeserializer().getObject().isPresent()) {
-                    Session session = (Session) event.getDataObjectDeserializer().getObject().get();
-                    if (session.getMetadata() != null) {
-                        orderIdStr = session.getMetadata().get("order_id");
-                    }
-                }
-                // FALLBACK: Parse the raw JSON directly
-                else {
-                    ObjectMapper mapper = new ObjectMapper();
-                    JsonNode node = mapper.readTree(event.getDataObjectDeserializer().getRawJson());
-                    if (node.has("metadata") && node.get("metadata").has("order_id")) {
-                        orderIdStr = node.get("metadata").get("order_id").asText();
-                    }
-                }
-
-                // Process the Order
-                if (orderIdStr != null) {
-                    Long orderId = Long.parseLong(orderIdStr);
-
-                    // 3. CAPTURE THE UPDATED ORDER OBJECT
-                    Order confirmedOrder = orderService.placedOrder(orderId);
-                    System.out.println("SUCCESS: Order #" + orderId + " is now marked as PLACED. Inventory deducted.");
-
-                    // 4. FIRE THE EMAIL API
-                    emailApiService.sendOrderUpdateEmail(confirmedOrder, "PLACED");
-
-                } else {
-                    System.err.println("WEBHOOK ALERT: Session completed but no order_id found in metadata.");
-                }
-
-            } catch (Exception e) {
-                System.err.println("WEBHOOK ERROR processing session: " + e.getMessage());
-                return ResponseEntity.ok("Processed with internal errors");
-            }
+        try {
+            // Only the transaction that committed the pending-to-paid transition returns an order.
+            orderService.completePayment(orderId, amount)
+                    .ifPresent(order -> emailApiService.sendOrderUpdateEmail(order, "PLACED"));
+        } catch (OrderException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body("Payment could not be applied");
         }
         return ResponseEntity.ok("Success");
     }

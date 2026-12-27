@@ -15,7 +15,11 @@ export default function OrderSummary({ handleNext }) {
     if (orderId) dispatch(getOrderById(orderId));
   }, [orderId, dispatch]);
 
-  if (orderState?.loading || !orderState?.order) {
+  if (orderState?.error) {
+    return <p role="alert">This order could not be loaded.</p>;
+  }
+
+  if (orderState?.loading || !orderState?.order || String(orderState.order.id) !== orderId) {
     return (
       <div className="py-32 flex justify-center">
         <div className="animate-spin h-8 w-8 border-t-2 border-[#1A1109] rounded-full"></div>
@@ -26,10 +30,7 @@ export default function OrderSummary({ handleNext }) {
   const order = orderState.order;
   const discount = order.discount || 0;
 
-  // Fallbacks to prevent NaN if the backend is slow to update fields
-  const totalDiscountedPrice = order.totalDiscountedPrice || order.totalPrice || 0;
-  const deliveryFee = totalDiscountedPrice >= 2999 ? 0 : 100;
-  const finalTotal = totalDiscountedPrice + deliveryFee;
+  const { shippingFee: deliveryFee, payableTotal: finalTotal } = order;
   
   // Safe extraction of the items array
   const orderItems = order.orderItems || [];
@@ -51,7 +52,7 @@ export default function OrderSummary({ handleNext }) {
             const imageSrc = product.imageUrl || product.images?.[0] || "";
             const title = product.title || "Product Title";
             const brand = product.brand || "Brand";
-            const price = item.discountedPrice || product.discountedPrice || 0;
+            const price = item.discountedPrice ?? product.discountedPrice ?? 0;
 
             return (
               <div key={item.id} className="flex space-x-6 items-start">

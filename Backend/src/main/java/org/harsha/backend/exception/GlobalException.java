@@ -2,6 +2,7 @@ package org.harsha.backend.exception;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -24,6 +25,11 @@ import java.util.Map;
  */
 @RestControllerAdvice
 public class GlobalException {
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ErrorDetails> handleAccessDenied(AccessDeniedException e, WebRequest req) {
+        return buildErrorResponse(e.getMessage(), req, HttpStatus.FORBIDDEN);
+    }
 
     /**
      * Handles user-related exceptions (e.g. user not found, duplicate email).

@@ -74,9 +74,7 @@ export default function Invoice() {
 
   const shortDate = new Date(order.createdAt).toLocaleDateString("en-GB"); // DD.MM.YYYY
 
-  const itemTotal = order.totalDiscountedPrice || 0;
-  const shippingFee = (itemTotal > 0 && itemTotal < 2999) ? 100 : 0;
-  const finalTotal = itemTotal + shippingFee;
+  const { shippingFee, payableTotal: finalTotal } = order;
 
   const gstAmount = (finalTotal * 0.18).toFixed(2);
 

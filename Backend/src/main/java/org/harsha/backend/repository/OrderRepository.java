@@ -3,8 +3,10 @@
  */
 package org.harsha.backend.repository;
 
+import jakarta.persistence.LockModeType;
 import org.harsha.backend.model.Order;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -21,6 +23,10 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
 
     @Query("SELECT o FROM Order o JOIN FETCH o.orderItems oi JOIN FETCH oi.product WHERE o.id = :orderId")
     Optional<Order> findOrderById(@Param("orderId") Long orderId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM Order o JOIN FETCH o.user WHERE o.id = :orderId")
+    Optional<Order> findForUpdate(@Param("orderId") Long orderId);
 
     @Query("SELECT DISTINCT o FROM Order o LEFT JOIN FETCH o.orderItems JOIN FETCH o.user ORDER BY o.createdAt DESC")
     List<Order> findAllByOrderByCreatedAtDesc();

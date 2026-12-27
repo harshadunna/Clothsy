@@ -26,7 +26,7 @@ export default function PaymentSuccess() {
         try {
           const res = await api.get(`/api/orders/${orderId}`);
           // Check if the backend actually marked it as PLACED
-          if (res.data.orderStatus === "PLACED" || res.data.paymentDetails?.paymentStatus === "COMPLETED") {
+          if (res.data.orderStatus === "PLACED" || res.data.paymentDetails?.status === "COMPLETED") {
             setOrderData(res.data);
             setStatus("success");
           } else if (attempts < maxAttempts) {
@@ -52,10 +52,7 @@ export default function PaymentSuccess() {
     return date.toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
   };
 
-  // --- NEW SHIPPING LOGIC ---
-  const itemTotal = orderData?.totalDiscountedPrice || 0;
-  const shippingFee = (itemTotal > 0 && itemTotal < 2999) ? 100 : 0;
-  const finalTotal = itemTotal + shippingFee;
+  const { shippingFee, payableTotal: finalTotal } = orderData ?? {};
 
   return (
     <main className="min-h-screen pt-32 pb-24 flex flex-col items-center justify-center px-6 bg-background">
@@ -108,7 +105,7 @@ export default function PaymentSuccess() {
                       <div className="pt-1">
                         <p className="font-headline italic text-xl text-on-surface">{item.product?.title}</p>
                         <p className="font-label text-[10px] uppercase tracking-widest text-outline mt-1">{item.product?.brand} / {item.size}</p>
-                        <p className="font-body text-sm mt-2 font-bold">{item.quantity} × ₹{item.discountedPrice?.toLocaleString('en-IN')}</p>
+                        <p className="font-body text-sm mt-2 font-bold">Qty {item.quantity} · ₹{item.discountedPrice?.toLocaleString('en-IN')}</p>
                       </div>
                     </div>
                   ))}
@@ -134,7 +131,7 @@ export default function PaymentSuccess() {
                   <div className="pt-8 mt-8 border-t border-outline-variant/30 space-y-3">
                     <div className="flex justify-between text-sm">
                       <span className="font-label uppercase tracking-widest text-[10px] text-outline">Subtotal</span>
-                      <span className="font-body font-bold">₹{orderData?.totalPrice?.toLocaleString('en-IN')}</span>
+                      <span className="font-body font-bold">₹{orderData?.totalDiscountedPrice?.toLocaleString('en-IN')}</span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="font-label uppercase tracking-widest text-[10px] text-outline">Shipping</span>
